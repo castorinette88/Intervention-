@@ -103,7 +103,7 @@ mark{background:var(--mark);color:inherit;border-radius:3px;padding:0 1px}
 <input type="file" id="importFile" hidden>
 <script>
 "use strict";
-const APP_VERSION = "6";
+const APP_VERSION = "7";
 /* ---------- Stockage local (IndexedDB, rien ne part sur internet) ---------- */
 const DB_NAME = "interventions-db";
 let dbp = null;
@@ -158,6 +158,13 @@ async function deleteRecord(store, rec){
   return tx([store,"photos"], "readwrite", t => {
     for(const id of rec.photos || []) if(!used.has(id)) t.objectStore("photos").delete(id);
     t.objectStore(store).delete(rec.id);
+  });
+}
+/* Déplacer une fiche vers l'autre liste (intervention <-> procédure) : nouvelle fiche (nouvel id), mêmes photos, original supprimé, en une seule transaction */
+function moveRecord(fromStore, oldId, toStore, rec){
+  return tx([fromStore, toStore], "readwrite", t => {
+    t.objectStore(toStore).put(rec);
+    t.objectStore(fromStore).delete(oldId);
   });
 }
 const saveIntervention = (iv, a, r) => saveRecord("interventions", iv, a, r);
@@ -309,8 +316,24 @@ async function pageIntervention(id){
       ${iv.photos?.length ? `<div class="field-t">Photos</div><div class="photos">${iv.photos.map(p =>
         `<div class="ph"><img data-photo="${p}" data-view alt="Photo"></div>`).join("")}</div>` : ""}
     </div>
-    <div class="actions"><a class="btn" href="#/modifier/${iv.id}">✏️ Modifier</a><button class="btn danger" id="del">🗑️ Supprimer</button></div>`;
+    <div class="actions"><a class="btn" href="#/modifier/${iv.id}">✏️ Modifier</a><button class="btn" id="mv">📘 Déplacer en procédure</button><button class="btn danger" id="del">🗑️ Supprimer</button></div>`;
   fillPhotos(app);
+  $("#mv").onclick = async () => {
+    const def = `${iv.type} ${iv.numero}${iv.defaut ? " " + iv.defaut : ""}`;
+    const nom = (prompt("Nom de la procédure :", def) ?? "").trim();
+    if(!nom) return;
+    if(!(await ask(`Déplacer cette intervention en procédure « ${nom} » ?\nLes notes et les photos sont conservées.`, "Déplacer"))) return;
+    const now = Date.now();
+    const head = [iv.defaut ? "Défaut de base : " + iv.defaut : "", iv.date ? "Date : " + fmtDate(iv.date) : ""].filter(Boolean).join("\n");
+    const rec = { id: uid(), nom, machine: iv.type || "", notes: [head, iv.notes || ""].filter(Boolean).join("\n\n"),
+      photos: [...(iv.photos || [])], createdAt: iv.createdAt || now, updatedAt: now,
+      auteur: iv.auteur || myName(), modifiePar: myName(), hist: [] };
+    try{
+      await moveRecord("interventions", iv.id, "procedures", rec);
+      toast("Déplacée en procédure ✔"); sessionStorage.removeItem("nav");
+      location.replace(`#/procedure/${rec.id}`);
+    }catch(err){ alert("Impossible de déplacer : " + (err?.message || err)); }
+  };
   $("#del").onclick = async () => {
     if(!(await ask("Supprimer définitivement cette intervention et ses photos ?", "Supprimer"))) return;
     await deleteIntervention(iv); toast("Intervention supprimée");
@@ -450,8 +473,26 @@ async function pageProcedure(id){
       ${p.photos?.length ? `<div class="field-t">Photos</div><div class="photos">${p.photos.map(x =>
         `<div class="ph"><img data-photo="${x}" data-view alt="Photo"></div>`).join("")}</div>` : ""}
     </div>
-    <div class="actions"><a class="btn" href="#/modifier-procedure/${p.id}">✏️ Modifier</a><button class="btn danger" id="del">🗑️ Supprimer</button></div>`;
+    <div class="actions"><a class="btn" href="#/modifier-procedure/${p.id}">✏️ Modifier</a><button class="btn" id="mv">🔧 Déplacer en intervention</button><button class="btn danger" id="del">🗑️ Supprimer</button></div>`;
   fillPhotos(app);
+  $("#mv").onclick = async () => {
+    const type = normType(prompt("Type de machine (ex. C920B) :", p.machine || "") ?? "");
+    if(!type){ toast("Type de machine obligatoire"); return; }
+    const numero = normNum(prompt("Numéro de machine (ex. 001) :", "") ?? "");
+    if(!numero){ toast("Numéro de machine obligatoire"); return; }
+    const defaut = (prompt("Défaut de base (facultatif) :", p.nom || "") ?? "").trim();
+    if(!(await ask(`Déplacer cette procédure en intervention sur ${type} n° ${numero} ?\nLes notes et les photos sont conservées.`, "Déplacer"))) return;
+    const now = Date.now();
+    const rec = { id: uid(), type, numero, date: today(), defaut,
+      notes: [defaut === p.nom ? "" : "Procédure : " + p.nom, p.notes || ""].filter(Boolean).join("\n\n"),
+      photos: [...(p.photos || [])], createdAt: p.createdAt || now, updatedAt: now,
+      auteur: p.auteur || myName(), modifiePar: myName(), hist: [] };
+    try{
+      await moveRecord("procedures", p.id, "interventions", rec);
+      toast("Déplacée en intervention ✔"); sessionStorage.removeItem("nav");
+      location.replace(`#/intervention/${rec.id}`);
+    }catch(err){ alert("Impossible de déplacer : " + (err?.message || err)); }
+  };
   $("#del").onclick = async () => {
     if(!(await ask("Supprimer définitivement cette procédure et ses photos ?", "Supprimer"))) return;
     await deleteRecord("procedures", p); toast("Procédure supprimée");
